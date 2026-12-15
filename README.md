@@ -1,5 +1,7 @@
 # YT 다운로더 (중복 방지)
 
+[![최신 버전](https://img.shields.io/github/v/release/goodmoo02/yt_download?label=%EC%B5%9C%EC%8B%A0%20%EB%B2%84%EC%A0%84)](https://github.com/goodmoo02/yt_download/releases/latest)
+
 유튜브 영상·채널·재생목록과 X(트위터) 영상을 받는 Windows용 프로그램 + 브라우저 확장입니다.
 **한 번 받은 영상은 다시 받지 않습니다.** 제목은 쓰지 않고, 영상 ID와 파일 내용(SHA-256)으로 확인합니다.
 
@@ -12,7 +14,8 @@
 
 **준비물:** Windows 10/11, Brave·Chrome·Edge 중 하나
 
-1. **[여기를 눌러 zip 받기](https://github.com/goodmoo02/yt_download/archive/refs/heads/main.zip)** → 압축 풀기
+1. **[릴리스 페이지](https://github.com/goodmoo02/yt_download/releases/latest)** 의 Assets 에서 `YTDownloader-버전.zip` 받기 → 압축 풀기
+   - 릴리스 페이지가 안 열리면: [저장소 zip 받기](https://github.com/goodmoo02/yt_download/archive/refs/heads/main.zip) (내용 같음)
 2. 폴더 안의 **`install.bat`** 더블클릭
    - 필요한 것을 자동으로 설치합니다: 파이썬(없을 때만), yt-dlp, deno, ffmpeg
    - 프로그램은 `%LOCALAPPDATA%\YTDownloader` 에 설치되므로, 끝나면 압축 푼 폴더는 지워도 됩니다.
@@ -53,6 +56,7 @@
 자동입니다. 프로그램은 6시간마다, yt-dlp는 하루에 한 번 확인합니다.
 확장 프로그램도 할 일이 없을 때 스스로 다시 로드됩니다.
 바로 확인하려면 팝업의 **업데이트 확인**을 누르세요.
+버전별 변경 내역은 [릴리스 페이지](https://github.com/goodmoo02/yt_download/releases)에 있습니다.
 
 유튜브 페이지에 "확장 프로그램이 다시 로드되었습니다"가 뜨면, 그 페이지만 새로고침하면 됩니다.
 
