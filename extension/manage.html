@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>YT 다운로더 - 관리</title>
+<style>
+  :root { color-scheme: light dark; --red: #dc2626; --line: rgba(128,128,128,.3); --muted: rgba(128,128,128,.9); }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.45 system-ui, "Malgun Gothic", sans-serif; display: flex; flex-direction: column; height: 100vh; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0; white-space: nowrap; }
+  nav { white-space: nowrap; }
+  th, td.nw { white-space: nowrap; }
+  td.title { min-width: 160px; }
+  th.sortable { cursor: pointer; user-select: none; }
+  th.sortable:hover { background: rgba(128,128,128,.15); }
+  td.note { min-width: 200px; }
+  nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 6px 10px; font: inherit; cursor: pointer; color: inherit; }
+  nav button.on { border-bottom-color: var(--red); font-weight: 600; }
+  #conn { margin-left: auto; font-size: 12px; }
+  #conn.on { color: #16a34a; } #conn.off { color: var(--red); }
+  main { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
+  section { display: none; flex: 1; flex-direction: column; overflow: hidden; padding: 10px 16px; gap: 8px; }
+  section.on { display: flex; }
+  .bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .bar input[type=text] { padding: 5px 7px; font: inherit; min-width: 0; }
+  button.b { cursor: pointer; border: 0; border-radius: 6px; padding: 6px 10px; font: inherit; background: rgba(128,128,128,.18); color: inherit; }
+  button.b:hover { background: rgba(128,128,128,.3); }
+  button.p { background: var(--red); color: #fff; font-weight: 600; }
+  button.p:hover { background: #b91c1c; }
+  button:disabled { opacity: .5; cursor: default; }
+  .hint { color: var(--muted); font-size: 12px; }
+  .tablewrap { flex: 1; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { position: sticky; top: 0; background: Canvas; z-index: 1; font-weight: 600; }
+  td.mono { font-family: Consolas, monospace; white-space: nowrap; }
+  td.path { word-break: break-all; color: var(--muted); }
+  td.edit { cursor: text; }
+  td input.cell { width: 100%; font: inherit; padding: 2px 4px; }
+  tr.sel td { background: rgba(220,38,38,.12); }
+  tr.st-unsure td { background: rgba(234,179,8,.15); }
+  tr.st-conflict td { background: rgba(220,38,38,.15); }
+  tr.st-none td { color: var(--muted); }
+  tr.st-indb td { background: rgba(59,130,246,.12); }
+  select { font: inherit; max-width: 260px; }
+  #log { height: 120px; overflow-y: auto; margin: 0 16px 10px; padding: 6px; border-radius: 6px; background: rgba(128,128,128,.1);
+         font: 11px/1.35 Consolas, monospace; white-space: pre-wrap; }
+  .logtitle { margin: 0 16px; font-size: 12px; color: var(--muted); }
+  #msg { padding: 0 16px; color: var(--red); min-height: 0; }
+  details { font-size: 12px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>YT 다운로더</h1>
+    <nav>
+      <button data-tab="db" class="on">DB 보기/수정</button>
+      <button data-tab="match">기존 파일 매칭</button>
+      <button data-tab="ch">DB 등록 채널</button>
+    </nav>
+    <span id="conn">연결 중…</span>
+  </header>
+  <div id="msg"></div>
+  <main>
+    <section id="tab-db" class="on">
+      <div class="bar">
+        <input type="text" id="q" placeholder="검색 (ID/제목/채널/경로)" style="width:260px">
+        <button class="b" id="search">검색</button>
+        <span id="count" class="hint"></span>
+        <span style="flex:1"></span>
+        <button class="b" id="del">선택 기록 삭제</button>
+        <button class="b" id="addid">ID 직접 추가</button>
+        <button class="b" id="clean">경로 다시 찾기 / 파일 없는 기록 정리</button>
+        <button class="b" id="reveal">파일 위치 열기</button>
+      </div>
+      <div class="hint">열 제목을 클릭하면 정렬. 칸을 더블클릭하면 수정 (Enter 저장, Esc 취소). 기록을 삭제해도 영상 파일은 지우지 않으며, 그 영상은 다음에 다시 받을 수 있게 됩니다.</div>
+      <div class="tablewrap"><table id="dbt"></table></div>
+    </section>
+
+    <section id="tab-match">
+      <div class="bar">
+        <span>채널</span><input type="text" id="mch" placeholder="@닉네임 / UC... (비우면 파일명 [ID]만 확인)" style="width:300px">
+        <span>폴더</span><input type="text" id="mfolder" placeholder="비우면 저장폴더\닉네임" style="flex:1">
+        <button class="b" id="pick">폴더 선택</button>
+      </div>
+      <div class="bar">
+        <button class="b p" id="mstart">매칭 시작</button>
+        <button class="b" id="mall">저장 폴더 전체 매칭 (폴더명 = @채널)</button>
+        <button class="b" id="mstop">중지</button>
+        <span id="mprog" class="hint"></span>
+        <span style="flex:1"></span>
+        <button class="b p" id="mreg">선택 항목 DB 등록</button>
+      </div>
+      <div class="hint">확정된 것은 미리 선택돼 있습니다. 불확실(노랑)·충돌(빨강)·후보 없음은 영상 ID 칸에서 후보를 골라 확인하세요. 파랑 = 이미 등록된 영상과 같은 파일.</div>
+      <details id="skipped" hidden><summary></summary><div></div></details>
+      <div class="tablewrap"><table id="mt"></table></div>
+    </section>
+
+    <section id="tab-ch">
+      <div class="bar">
+        <button class="b" id="chload">새로고침</button>
+        <span class="hint">DB에 등록된 채널입니다. '채널 전체 받기'를 누르면 그 채널의 새 영상만 받습니다. (X 계정은 계정 전체 받기가 안 돼서 빠집니다)</span>
+      </div>
+      <div class="tablewrap"><table id="cht"></table></div>
+    </section>
+  </main>
+  <div class="logtitle">진행 로그</div>
+  <div id="log"></div>
+  <script src="manage.js"></script>
+</body>
+</html>

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; --red: #dc2626; --line: rgba(128,128,128,.3); }
+  body { width: 380px; margin: 0; padding: 12px; font: 13px/1.4 system-ui, "Malgun Gothic", sans-serif; }
+  h1 { font-size: 14px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; }
+  #conn { font-size: 11px; font-weight: 500; }
+  #conn.on { color: #16a34a; } #conn.off { color: var(--red); }
+  .box { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 8px; }
+  .page { font-size: 12px; opacity: .8; word-break: break-all; margin-bottom: 6px; }
+  .done { color: #16a34a; font-weight: 600; }
+  button { cursor: pointer; border: 0; border-radius: 6px; padding: 7px 10px; font: inherit; }
+  .main { background: var(--red); color: #fff; font-weight: 600; width: 100%; margin-top: 4px; }
+  .main:hover { background: #b91c1c; }
+  .sub { background: rgba(128,128,128,.18); color: inherit; }
+  .row { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+  .row input[type=text], .row select { flex: 1; min-width: 0; padding: 5px; font: inherit; }
+  label { display: flex; gap: 4px; align-items: center; margin-top: 4px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  #log { height: 150px; overflow-y: auto; font: 11px/1.35 Consolas, monospace; white-space: pre-wrap;
+         background: rgba(128,128,128,.1); border-radius: 6px; padding: 6px; margin-top: 6px; }
+  #state { font-size: 12px; }
+  #msg { font-size: 12px; color: var(--red); min-height: 0; }
+  .hidden { display: none !important; }
+  #ckMsg { font-size: 12px; margin-top: 4px; }
+  #ckMsg.ok { color: #16a34a; } #ckMsg.bad { color: var(--red); }
+  .hint { font-size: 11px; opacity: .7; margin-top: 4px; }
+</style>
+</head>
+<body>
+  <h1>YT 다운로더 <span id="conn">연결 중…</span></h1>
+  <div id="msg"></div>
+
+  <div class="box" id="pageBox">
+    <div class="page" id="pageInfo"></div>
+    <div id="pageButtons"></div>
+    <div class="row">
+      <input type="text" id="manual" placeholder="주소 / @채널 / 재생목록 / X 게시물 직접 입력">
+      <button class="sub" id="manualGo">받기</button>
+    </div>
+  </div>
+
+  <div class="box">
+    <div id="state">-</div>
+    <div class="row">
+      <button class="sub" id="stop">중지</button>
+      <button class="sub" id="folder">폴더 열기</button>
+      <button class="sub" id="update" title="프로그램과 yt-dlp를 최신으로">업데이트 확인</button>
+    </div>
+    <div class="row"><button class="sub" id="manage" style="flex:1">DB 보기/수정 · 기존 파일 매칭 · DB 등록 채널</button></div>
+    <div id="log"></div>
+  </div>
+
+  <details class="box" id="options">
+    <summary>옵션 (GUI와 같은 설정)</summary>
+    <div class="row"><span>저장 폴더</span><input type="text" id="out_root"></div>
+    <label><input type="checkbox" id="shorts"> 채널: 쇼츠 포함</label>
+    <label><input type="checkbox" id="streams"> 채널: 라이브 다시보기 포함</label>
+    <label><input type="checkbox" id="age_only"> 성인 인증(나이 제한) 영상만 받기</label>
+    <div class="row"><span>제목 키워드</span><input type="text" id="keywords" placeholder="쉼표로 구분, 비우면 전체"></div>
+    <div class="row"><span>쿠키</span><select id="cookie_mode"></select></div>
+    <div class="row">
+      <button class="sub" id="ckCheck">쿠키 확인</button>
+      <button class="sub hidden" id="ckFix"></button>
+    </div>
+    <div id="ckMsg"></div>
+    <div class="hint">19세 영상은 Firefox에서 성인 인증된 구글 계정으로 유튜브에 로그인해 두고 쿠키를 firefox로 두면 받을 수 있습니다.</div>
+  </details>
+
+  <script src="popup.js"></script>
+</body>
+</html>

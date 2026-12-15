@@ -1,0 +1,10 @@
+__pycache__/
+settings.json
+update_state.json
+app_update_state.json
+ytdl_host.bat
+ytdl_host.json
+update_config.local.json
+bin/
+dist/
+.dev

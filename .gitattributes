@@ -1,0 +1,4 @@
+# Windows 배치/안내문은 줄바꿈(CRLF)과 인코딩(CP949) 그대로 보관 (LF가 되면 배치 파일이 깨짐)
+*.bat -text
+*.txt -text
+*.png binary
