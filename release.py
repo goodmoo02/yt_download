@@ -2,12 +2,16 @@
 
   py -3.13 release.py 1.4.0    버전을 1.4.0 으로 올리고 점검한 뒤 dist\\YTDownloader-1.4.0.zip 을 만든다
   py -3.13 release.py          지금 버전 그대로 점검 + zip 만들기
+  py -3.13 release.py --init-key
+                               업데이트 서명 키 만들기 (처음 한 번). 비밀 키는 %USERPROFILE%\\.ytdl_release 에만 저장
   py -3.13 release.py --publish [--notes 파일] [--dry-run]
                                commit + push 한 뒤: GitHub 릴리스 페이지(v버전)를 만들고 zip 을 올린다
 
 하는 일
   - version.json 과 extension/manifest.json 의 버전을 같게 맞춘다 (다르면 확장 프로그램 자동 다시 로드가 꼬임)
   - 모든 .py 문법 검사, .js 문법 검사(node 가 있으면)
+  - 업데이트 서명: 변경 사항을 git 에 stage 하고, 커밋될 파일 내용의 SHA-256 목록(update_manifest.json)을
+    비밀 키로 서명한다. 설치된 프로그램은 이 서명이 맞을 때만 업데이트한다.
   - 배포 zip (처음 설치용: 압축을 풀고 install.bat 실행) 만들기
 
 그다음 저장소에 commit + push 하면, 설치한 사람들은 6시간 안에 자동으로 새 버전을 받는다.
@@ -16,6 +20,8 @@
 릴리스 설명: 설치 안내 + '변경 사항'(--notes 파일 내용, 없으면 지난 릴리스 이후 커밋 제목).
 GitHub 로그인은 명령줄 git 에 저장된 것(Git Credential Manager)을 쓴다.
 """
+import base64
+import hashlib
 import json
 import os
 import py_compile
@@ -31,6 +37,67 @@ import app_env  # noqa: E402
 import app_update  # noqa: E402
 
 MANIFEST = os.path.join(HERE, "extension", "manifest.json")
+# 비밀 키는 저장소 밖(사용자 폴더)에만 둔다. 잃어버리면 설치된 PC들이 더는 업데이트를 받지 못한다 → 백업 필수
+KEY_PATH = os.path.join(os.path.expanduser("~"), ".ytdl_release", "update_signing_key.pem")
+PUBKEY_PATH = os.path.join(HERE, app_update.PUBKEY_NAME)
+SIGNED_PATH = os.path.join(HERE, app_update.MANIFEST_NAME)
+
+
+def init_key():
+    from Cryptodome.PublicKey import ECC
+    if os.path.exists(KEY_PATH):
+        sys.exit("이미 서명 키가 있습니다: " + KEY_PATH + "\n(새로 만들면 이미 설치된 PC들이 업데이트를 거부합니다)")
+    key = ECC.generate(curve="ed25519")
+    os.makedirs(os.path.dirname(KEY_PATH), exist_ok=True)
+    with open(KEY_PATH, "w", encoding="ascii") as f:
+        f.write(key.export_key(format="PEM"))
+    with open(PUBKEY_PATH, "w", encoding="ascii") as f:
+        f.write(key.public_key().export_key(format="PEM") + "\n")
+    print("비밀 키:", KEY_PATH, "  ← 저장소에 올리지 말고 USB 등에 백업하세요")
+    print("공개 키:", PUBKEY_PATH, "  ← 저장소에 올라가 설치본에 들어감")
+
+
+def load_key():
+    from Cryptodome.PublicKey import ECC
+    if not os.path.isfile(KEY_PATH):
+        sys.exit("서명 키가 없습니다: %s\n처음이면 py -3.13 release.py --init-key, 아니면 백업한 키를 그 자리에 복사하세요."
+                 % KEY_PATH)
+    with open(KEY_PATH, encoding="ascii") as f:
+        key = ECC.import_key(f.read())
+    with open(PUBKEY_PATH, encoding="ascii") as f:
+        if ECC.import_key(f.read()) != key.public_key():
+            sys.exit("서명 키와 저장소의 공개 키(%s)가 짝이 맞지 않습니다." % app_update.PUBKEY_NAME)
+    return key
+
+
+def git_bytes(*args):
+    r = subprocess.run(["git", *args], cwd=HERE, capture_output=True)
+    if r.returncode != 0:
+        raise SystemExit("git %s 실패: %s" % (" ".join(args), r.stderr.decode("utf-8", "replace").strip()))
+    return r.stdout
+
+
+def sign_release(ver):
+    """커밋될 내용(git index) 기준으로 파일 목록에 서명 → update_manifest.json (stage 까지)"""
+    from Cryptodome.Signature import eddsa
+    key = load_key()
+    git_bytes("add", "-A")
+    names = [n.decode("utf-8") for n in git_bytes("ls-files", "-z").split(b"\0") if n]
+    files = {}
+    for rel in names:
+        if app_update.is_app_file(rel):
+            files[rel] = hashlib.sha256(git_bytes("cat-file", "blob", ":" + rel)).hexdigest()
+    if json.loads(git_bytes("cat-file", "blob", ":version.json"))["version"] != ver:
+        sys.exit("stage 된 version.json 이 %s 가 아닙니다." % ver)
+    sig = eddsa.new(key, "rfc8032").sign(app_update.manifest_payload(ver, files))
+    raw = json.dumps({"version": ver, "files": files, "sig": base64.b64encode(sig).decode()},
+                     ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+    with open(SIGNED_PATH, "w", encoding="utf-8", newline="\n") as f:
+        f.write(raw)
+    git_bytes("add", app_update.MANIFEST_NAME)
+    with open(PUBKEY_PATH, "rb") as f:
+        app_update.verify_manifest(git_bytes("cat-file", "blob", ":" + app_update.MANIFEST_NAME), f.read())
+    print("서명 완료: 파일 %d개 (%s)" % (len(files), app_update.MANIFEST_NAME))
 
 
 def app_files():
@@ -79,6 +146,8 @@ def main():
     if not app_update.config():
         print("\n※ update_config.json 의 repo 가 비어 있어, 이 zip 으로 설치한 사람은 자동 업데이트를 받지 못합니다.")
 
+    sign_release(ver)
+
     os.makedirs(os.path.join(HERE, "dist"), exist_ok=True)
     out = os.path.join(HERE, "dist", "YTDownloader-%s.zip" % ver)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
@@ -86,7 +155,7 @@ def main():
             z.write(os.path.join(HERE, rel), "YTDownloader/" + rel)
     print("\nv%s 준비 완료: %d개 파일" % (ver, len(files)))
     print("처음 설치용 zip:", out)
-    print("다음: 저장소에 commit + push → 설치한 사람들은 자동 업데이트")
+    print("다음: commit + push → 바로 release.py --publish (태그가 생겨야 설치본이 업데이트를 받음)")
 
 
 INSTALL_NOTES = """## 설치
@@ -159,6 +228,10 @@ def publish(args):
         raise SystemExit("아직 push 하지 않았습니다. push 뒤에 다시 실행하세요.")
     if json.loads(git("show", "HEAD:version.json"))["version"] != ver:
         raise SystemExit("커밋된 version.json 이 %s 가 아닙니다." % ver)
+    with open(PUBKEY_PATH, "rb") as f:
+        signed = app_update.verify_manifest(git_bytes("show", "HEAD:" + app_update.MANIFEST_NAME), f.read())
+    if signed["version"] != ver:
+        raise SystemExit("커밋된 서명 목록의 버전(%s)이 %s 가 아닙니다. release.py 를 다시 실행하세요." % (signed["version"], ver))
 
     if "--notes" in args:
         with open(args[args.index("--notes") + 1], encoding="utf-8") as f:
@@ -192,7 +265,9 @@ def publish(args):
 
 
 if __name__ == "__main__":
-    if "--publish" in sys.argv:
+    if "--init-key" in sys.argv:
+        init_key()
+    elif "--publish" in sys.argv:
         publish(sys.argv[1:])
     else:
         main()

@@ -1,0 +1,33 @@
+{
+ "files": {
+  "README.md": "d58f3faec792195d3fa8382a39e9426f2390dcb559cb69b96e910a1a012ef50e",
+  "app_env.py": "01a5dca0154c4ca95b4e4fe310ab0aaeb883a4697fc1f2f052d681c36f3ea8a1",
+  "app_update.py": "4c2fbd3ead71d42580b1edfeb31fab50ee714dc7bf82d20f40963b22088a7a43",
+  "cookie_tools.py": "018376598b30785bbe8b27172e56312d7e857f6aa402f59d0b1dc6ff6e8484a5",
+  "extension/background.js": "b47b1e1b7417b7d1e6d2dc4c474e8e73f4ba55330cc1483c7f59926f7e0884f4",
+  "extension/content.css": "c750388a9c7ca17a630065b6f5ccafec556dcda7a3b7ff53cf3bdd1e54bc3da8",
+  "extension/content.js": "746541e7f35951ed118447e32d2ac69291aaaec779539d4ff01df6081044c878",
+  "extension/icon128.png": "a6ddda8d9f428081689bb652d50061e6f21344ac27af6b0f45bc4cca6ccbbb9b",
+  "extension/icon16.png": "861b6218fd227b7095c5affa12595671da1a9889400b34bdeebb11ea6dd87606",
+  "extension/icon32.png": "920c677140bb0137e1ad69d5a0d978514bb2f929d202a11136e3922522599518",
+  "extension/icon48.png": "f67ac0efb8fab8c64d36e5394d1431b9891e8ea199b0b23994c228ffc6791778",
+  "extension/manage.html": "40710066b9bffde3a3a069f33d2457af583010861921f5bdbf7959014b51cdce",
+  "extension/manage.js": "36669eafefa7fa658561b6bc899794ea8878b871f9fa65f750879886ba2a075d",
+  "extension/manifest.json": "b8ecb65ee21edb675645b8d237d7a880ba204895fa2627f0c5d0fe47a4a3c0fd",
+  "extension/popup.html": "d4e765bbc991c26466e6a5995a0dbaf6ba23af0c2438dab8d7b792b98c1ecd30",
+  "extension/popup.js": "0126c87fe4d88e4e61729a5b146c6719b620a44190c9102f034912eb18c7ff6d",
+  "install.bat": "e3f4f68968bc976206168a3ca146674a973493dc6e849bf480b4337f7034569a",
+  "install_host.py": "69a3cbf52c23c6d22f08d522000d906a2a484662f634217a826b2b33f4c34aa0",
+  "setup_app.py": "8e8ae434bd31ef55863fd54e1b82c6dc7a2af8f575bae0079e7187e3196efdc6",
+  "uninstall.bat": "1f342ba88584704d9e3a629a7256998b64db5aab7bbe802b289b493a938a97c7",
+  "update_config.json": "d50eb038d61793da881bf81acddf354b889c64eaca7061ba1e19bcb0e4307696",
+  "update_pubkey.pem": "b95b5979b98540e591afe66c83f793d521419cc819432920e6e38f711742a206",
+  "version.json": "a08b1673202517241513c2e66028297870b081240771299ad7e1f641693cadc0",
+  "yt_downloader.py": "06a6b9003a628b00643f34598f2ed717be6898046f3c00c3dac76343c2fe83a5",
+  "ytdl_host.py": "769406a09690d8f7ccb32c2b9a76a02be1adc3726517fb7de4e5d0b3797d6e8f",
+  "ytdlp_update.py": "472b2aa51699883a21096b99f8b906db61a5c37eda31ed1d99ca3351348f853b",
+  "사용법.txt": "4bc0e58c437f28d8d756cd9c4dd3f42c6ef7d92ab0efb724858e97f62241f33a"
+ },
+ "sig": "5sBmo8YMqEnaMl/AdBMiwMHG0ojmvAKh9TQFCJFvmAydxI4yV1Nn39x8O9GicbDTHzmfclprsUf93eterv+TCA==",
+ "version": "1.5.0"
+}

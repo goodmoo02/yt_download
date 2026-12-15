@@ -8,3 +8,6 @@ update_config.local.json
 bin/
 dist/
 .dev
+# 업데이트 서명 비밀 키는 절대 올리지 않음
+*signing_key*
+*.key

@@ -44,7 +44,7 @@ def pip_install():
     if subprocess.run([py, "-m", "pip", "--version"], capture_output=True).returncode != 0:
         subprocess.run([py, "-m", "ensurepip", "--upgrade"], check=True)
     r = subprocess.run([py, "-m", "pip", "install", "-U", "--disable-pip-version-check",
-                        "yt-dlp[default]", "deno"])
+                        "yt-dlp[default]", "deno", "pycryptodomex"])  # pycryptodomex: 업데이트 서명 확인
     if r.returncode != 0:
         raise SystemExit("pip 설치에 실패했습니다. 인터넷 연결을 확인하고 install.bat 을 다시 실행하세요.")
 
