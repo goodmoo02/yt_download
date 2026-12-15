@@ -29,7 +29,7 @@ INTERVAL = 6 * 3600
 KEEP = {"settings.json", "update_state.json", "app_update_state.json", "ytdl_host.bat", "ytdl_host.json",
         "run.bat", "update_config.local.json"}
 # 프로그램 파일이 아닌 것 (개발용)
-SKIP_TOP = {"bin", "dist", "__pycache__", "release.py", "tests"}
+SKIP_TOP = {"bin", "dist", "__pycache__", "release.py", "tests", "docs"}
 MUST_HAVE = ("version.json", "ytdl_host.py", "yt_downloader.py", "extension/manifest.json")
 UA = {"User-Agent": "YTDownloader-updater"}
 
