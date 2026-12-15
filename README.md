@@ -90,6 +90,7 @@
 ```
 py -3.13 release.py 1.4.0   # 버전 올리기(version.json + manifest.json) + 문법 검사 + dist\ zip 생성
 git commit -am "..." && git push   # 설치한 PC들은 6시간 안에 자동 업데이트
+py -3.13 release.py --publish --notes 변경사항.md   # GitHub 릴리스 페이지 만들고 zip 올리기
 ```
 
 - 버전을 올리지 않은 push는 자동 업데이트되지 않습니다.
