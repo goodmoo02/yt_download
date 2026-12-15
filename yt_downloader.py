@@ -72,16 +72,41 @@ CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
 PLAYLIST_ID_RE = re.compile(r"^(PL|UU|OL|FL|RD|LL)[A-Za-z0-9_-]{16,}$")
 HANDLE_RE = re.compile(r"^[\w.\-·]{3,30}$")  # 유튜브 핸들: 3~30자, 한글 등 포함
 # 파일명의 [영상ID]: 유튜브 11자 또는 X(트위터) "x_숫자"
-FILE_ID_RE = re.compile(r"\[([A-Za-z0-9_-]{11}|x_\d+)\]\.[^.]+$")
+FILE_ID_RE = re.compile(r"\[([A-Za-z0-9_-]{11}|x_\d+|w_[0-9a-f]{16})\]\.[^.]+$")
 X_ID_RE = re.compile(r"^x_\d+$")
+# 일반 웹페이지 영상: w_ + 영상 파일 주소(또는 사이트별 영상 ID)의 SHA-256 앞 16자리
+W_ID_RE = re.compile(r"^w_[0-9a-f]{16}$")
+DIRECT_MEDIA_RE = re.compile(r"\.(mp4|m4v|webm|mov|mkv|flv|m3u8)$", re.I)
 X_POST_RE = re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/(?:i/web|([^/?#]+))/status(?:es)?/(\d+)",
                        re.I)
 X_HOST_RE = re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com(?:/|$)", re.I)
 
 
 def valid_id(vid):
-    """DB에 쓸 수 있는 영상 ID: 유튜브 11자 또는 X의 x_숫자"""
-    return bool(VIDEO_ID_RE.match(vid or "") or X_ID_RE.match(vid or ""))
+    """DB에 쓸 수 있는 영상 ID: 유튜브 11자, X의 x_숫자, 웹페이지 영상의 w_16자리"""
+    return bool(VIDEO_ID_RE.match(vid or "") or X_ID_RE.match(vid or "") or W_ID_RE.match(vid or ""))
+
+
+def web_video_id(url):
+    """웹페이지 영상 파일 주소 -> DB 키 (제목은 쓰지 않음). 확장 프로그램(popup.js)도 같은 계산을 한다.
+    영상 파일 주소(.mp4 등)는 ?뒤(접속 토큰 등)를 빼고, 그 밖의 주소는 ?뒤까지 포함한다"""
+    from urllib.parse import urlsplit
+    u = urlsplit(url.strip())
+    q = u.query if u.query and not DIRECT_MEDIA_RE.search(u.path) else ""
+    key = u.netloc.lower() + (u.path or "/") + ("?" + q if q else "")
+    return "w_" + hashlib.sha256(("url:" + key).encode("utf-8")).hexdigest()[:16]
+
+
+def site_video_id(extractor, vid):
+    """yt-dlp 사이트별 추출기의 영상 ID -> DB 키"""
+    return "w_" + hashlib.sha256(("ie:%s:%s" % (extractor.lower(), vid)).encode("utf-8")).hexdigest()[:16]
+
+
+def safe_file_part(text, limit=120):
+    """파일 이름에 그대로 넣을 글자 (윈도우 금지 문자 제거, yt-dlp 템플릿용 % 이스케이프)"""
+    t = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", text or "").strip().rstrip(". ")
+    t = re.sub(r"\s+", " ", t)[:limit].rstrip(". ")
+    return t.replace("%", "%%")
 MEDIA_EXTS = {".mp4", ".mkv", ".webm", ".m4a", ".mp3", ".mov", ".flv"}
 
 
@@ -125,6 +150,11 @@ def parse_input(text):
     u = urlparse(s)
     q = parse_qs(u.query)
     path = u.path.rstrip("/")
+    host = (u.hostname or "").lower()
+    if host != "youtu.be" and host != "youtube.com" and not host.endswith(".youtube.com"):
+        if "." not in host:
+            raise ValueError("알 수 없는 주소 형식: " + text)
+        return "page", s  # 그 밖의 사이트: 페이지 안의 영상 (yt-dlp 가 찾음)
 
     if "youtu.be" in u.netloc:
         return "video", "https://www.youtube.com/watch?v=" + path.lstrip("/")
@@ -559,6 +589,8 @@ class Downloader:
                 kind, url = "channel", "https://www.youtube.com/@" + word
         if kind == "x":
             return self._process_x(url)
+        if kind == "page":
+            return self.process_page(url)
         self.log("[%s] %s" % (kind, url))
 
         if kind == "video":
@@ -748,6 +780,98 @@ class Downloader:
             self.log("    실패: %d개 영상 파일을 찾을 수 없음" % (len(todo) - len(done)))
         self.log("  완료: 새로 받음 %d, 내용 중복으로 삭제 %d, 실패 %d" % (stats["ok"], stats["dup"], stats["fail"]))
         return stats
+
+    # ---- 일반 웹페이지 영상
+    def process_page(self, page_url, items=None, title=None):
+        """페이지 안의 영상들을 받는다. 폴더 = 사이트 주소(jjtv.kr 등)
+        items: 확장 프로그램이 페이지에서 찾은 영상 파일 주소 목록. 없으면 yt-dlp 가 페이지를 분석
+        DB 키: w_ + 영상 파일 주소의 해시 (사이트별 추출기면 그 사이트의 영상 ID 해시, 유튜브면 유튜브 ID)"""
+        from urllib.parse import urlsplit
+        site = (urlsplit(page_url).hostname or "web").lower()
+        site = site[4:] if site.startswith("www.") else site
+        target_dir = os.path.join(self.out_root, safe_folder_name(site))
+        headers = {"Referer": page_url}
+        self.log("[page] %s" % page_url)
+        jobs = []  # (DB 키, 받을 것, 파일 이름 앞부분) 받을 것: 주소(str) 또는 yt-dlp 정보(dict)
+        yt = []
+        if items:
+            for u in dict.fromkeys(items):
+                jobs.append((web_video_id(u), u, None))
+        else:
+            with yt_dlp.YoutubeDL(self._opts(http_headers=headers)) as ydl:
+                info = ydl.extract_info(page_url, download=False, process=False)
+                title = title or info.get("title")
+                entries = list(info.get("entries") or [info]) if info.get("_type") == "playlist" else [info]
+                for e in entries:
+                    if not e:
+                        continue
+                    ie = e.get("ie_key") or e.get("extractor_key") or ""
+                    fmts = e.get("formats") or []
+                    if ie == "Youtube" and VIDEO_ID_RE.match(e.get("id") or ""):
+                        yt.append(e["id"])
+                    elif ie in ("", "Generic", "HTML5MediaEmbed") and len(fmts) == 1 \
+                            and str(fmts[0].get("url", "")).startswith("http"):
+                        # 페이지에 바로 들어 있는 영상 파일 → 확장 프로그램이 찾은 것과 같은 키
+                        jobs.append((web_video_id(fmts[0]["url"]), fmts[0]["url"], None))
+                    elif ie in ("", "Generic") and str(e.get("url", "")).startswith("http") and not fmts \
+                            and DIRECT_MEDIA_RE.search(urlsplit(e["url"]).path):
+                        jobs.append((web_video_id(e["url"]), e["url"], None))
+                    elif e.get("_type") in ("url", "url_transparent") and e.get("url"):
+                        jobs.append((None, e["url"], None))  # 다른 사이트 추출기로 넘김 → ID 는 받은 뒤에
+                    elif e.get("id"):
+                        jobs.append((site_video_id(e.get("extractor_key") or ie or "generic", e["id"]), e, None))
+        if title:  # "제목 | 사이트이름" 의 사이트이름은 뺀다 (파일 이름용, 중복 판단에는 안 씀)
+            title = re.sub(r"\s+[|｜]\s+[^|｜]{1,60}$", "", title.strip()) or title
+        name = safe_file_part(title or site)
+        many = len(jobs) > 1
+        jobs = [(k, what, name + (" (%d)" % i if many else "")) for i, (k, what, _) in enumerate(jobs, 1)]
+        todo = [j for j in jobs if not (j[0] and self.archive.has_id(j[0]))]
+        self.log("  폴더: %s | 영상 %d개, 이미 받은 영상 %d개 건너뜀, 받을 영상 %d개"
+                 % (site, len(jobs), len(jobs) - len(todo), len(todo)))
+        if self.age_only or self.keywords:
+            self.log("  ※ 일반 웹페이지 영상에는 '성인 인증 영상만'·제목 키워드 옵션을 적용하지 않습니다")
+        stats = {"ok": 0, "dup": 0, "fail": 0, "skip": 0}
+        for i, (key, what, fname) in enumerate(todo, 1):
+            if self.stop_flag:
+                self.log("  중지됨")
+                break
+            self.log("  (%d/%d) %s" % (i, len(todo), key or (what if isinstance(what, str) else what.get("id"))))
+            stats[self._download_web(key, what, fname, target_dir, headers, site)] += 1
+        if yt:
+            self.log("  페이지 안의 유튜브 영상 %d개" % len(yt))
+            for vid in [v for v in dict.fromkeys(yt) if not self.archive.has_id(v)]:
+                if self.stop_flag:
+                    break
+                self.log("  (유튜브) %s" % vid)
+                stats[self._download_one(vid, os.path.join(self.out_root, "유튜브"))] += 1
+        self.log("  완료: 새로 받음 %d, 내용 중복으로 삭제 %d, 실패 %d" % (stats["ok"], stats["dup"], stats["fail"]))
+        return stats
+
+    def _download_web(self, key, what, fname, target_dir, headers, site):
+        try:
+            if key is None:  # 다른 사이트 추출기로 넘어가는 주소: 정보를 먼저 받아 그 사이트의 영상 ID 로 키를 정한다
+                with yt_dlp.YoutubeDL(self._opts(http_headers=headers)) as ydl:
+                    what = ydl.extract_info(what, download=False)
+                key = site_video_id(what.get("extractor_key") or "generic", what.get("id") or "")
+                if self.archive.has_id(key):
+                    self.log("    이미 받은 영상 → 건너뜀")
+                    return "skip"
+            tmpl = os.path.join(target_dir, fname + " [%s].%%(ext)s" % key)
+            opts = self._opts(outtmpl=tmpl, http_headers=headers, progress_hooks=[self._progress])
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                if isinstance(what, dict):
+                    info = ydl.process_ie_result(what, download=True)
+                else:
+                    info = ydl.extract_info(what, download=True)
+        except Exception as e:
+            self.log("    실패: %s" % explain_error(e))
+            return "fail"
+        reqs = info.get("requested_downloads") or []
+        path = reqs[0].get("filepath") if reqs else info.get("filepath")
+        if not path or not os.path.exists(path):
+            self.log("    실패: 다운로드된 파일을 찾을 수 없음")
+            return "fail"
+        return self._register(key, path, fname.replace("%%", "%"), site)
 
     def _progress(self, d):
         if self.stop_flag:

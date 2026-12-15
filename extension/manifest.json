@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "YT 다운로더 (중복 방지)",
-  "version": "1.5.0",
-  "description": "유튜브/X 영상을 YT 다운로더 프로그램으로 받습니다. 이미 받은 영상은 건너뛰고, 페이지에 '받음'을 표시합니다.",
+  "version": "1.6.0",
+  "description": "유튜브/X 영상과 웹페이지 속 영상을 YT 다운로더 프로그램으로 받습니다. 이미 받은 영상은 건너뛰고, 페이지에 '받음'을 표시합니다.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxrFIp8VCluonsQk0e6qOKUBnl78TqBLWKuzcSjzsjEJtjKASyEwtnJjloNXQXxbbxejaH8ZYZS5ykKG+swQeI/B7z4FWGoTjQyxgjwdiwMo3zGnwcGYxohnEy8Oe1GCjRgKETDYQqu8P/Rk007w4+zxuILR0qV5puzreOxQh71T9Clo5ez8NZBbBVusDGMxaCCTUucqNVSHBfQDaw+Xb3CS3nySaaZACohovSWE3Ywvf1YtqylfxVcb/aopR2e69Xr2dnTUDnbUxay3R4nBDOaY+6Hi60grUubrZ6gjD79pJNQGe4eUUXbAEMmAitNbtvsskuTOdd9buEOnF6fRRBQIDAQAB",
   "permissions": [
     "contextMenus",
     "activeTab",
     "nativeMessaging",
-    "storage"
+    "storage",
+    "scripting"
   ],
   "options_page": "manage.html",
   "background": {

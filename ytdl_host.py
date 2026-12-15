@@ -102,7 +102,7 @@ def set_settings(values):
 def downloaded_ids(ids):
     """DB에 이미 있는 영상 ID 목록 (페이지에 '받음' 표시용)"""
     import re
-    ok = re.compile(r"^([A-Za-z0-9_-]{11}|x_\d+)$")
+    ok = re.compile(r"^([A-Za-z0-9_-]{11}|x_\d+|w_[0-9a-f]{16})$")
     ids = [i for i in ids if isinstance(i, str) and ok.match(i)][:500]
     path = os.path.join(out_root(), "downloads.db")
     if not ids or not os.path.isfile(path):
@@ -138,19 +138,30 @@ class Service:
 
     JOB_OPTS = {"shorts": "쇼츠 포함", "age_only": "성인 인증 영상만"}
 
-    def add(self, url, mode, opts=None):
-        """opts: 이 작업에만 쓰는 옵션 {"shorts": bool, "age_only": bool} (없으면 저장된 설정)"""
+    MAX_PAGE_ITEMS = 300
+
+    def add(self, url, mode, opts=None, items=None, title=None):
+        """opts: 이 작업에만 쓰는 옵션 {"shorts": bool, "age_only": bool} (없으면 저장된 설정)
+        mode "page": 웹페이지 영상 모두 받기. items = 확장 프로그램이 페이지에서 찾은 영상 파일 주소 목록"""
         url = (url or "").strip()
         if not url:
             raise ValueError("주소가 비어 있습니다")
-        if mode not in ("auto", "channel_of", "db_channel"):
+        if mode not in ("auto", "channel_of", "db_channel", "page"):
             raise ValueError("알 수 없는 mode: " + mode)
+        if mode == "page":
+            if not url.startswith(("http://", "https://")):
+                raise ValueError("페이지 주소가 아닙니다")
+            items = [i for i in (items or []) if isinstance(i, str) and i.startswith(("http://", "https://"))]
+            items = list(dict.fromkeys(items))[:self.MAX_PAGE_ITEMS]
+            title = title[:200] if isinstance(title, str) else None
         opts = {k: v for k, v in (opts or {}).items() if k in self.JOB_OPTS}
         if not all(isinstance(v, bool) for v in opts.values()):
             raise ValueError("잘못된 옵션")
         prefix = {"channel_of": "채널 전체: ", "db_channel": "DB 채널: "}.get(mode, "")
         on = [name for k, name in self.JOB_OPTS.items() if opts.get(k)]
-        job = {"url": url, "mode": mode, "opts": opts,
+        if mode == "page":
+            prefix = "페이지 영상%s: " % (" %d개" % len(items) if items else "")
+        job = {"url": url, "mode": mode, "opts": opts, "items": items, "title": title,
                "label": prefix + url + (" (%s)" % ", ".join(on) if on else "")}
         with self.cv:
             for j in self.queue + ([self.current] if self.current else []):
@@ -211,7 +222,7 @@ class Service:
 
     def _do(self, job, fresh):
         ensure_ytdlp()
-        if job["mode"] != "db_channel":
+        if job["mode"] not in ("db_channel", "page"):
             y.parse_input(job["url"])  # 잘못된 주소면 ValueError
         s = y.load_settings()
         try:
@@ -237,7 +248,11 @@ class Service:
                 name, url = url, dl.channel_url_for(url)
                 if not url:
                     raise ValueError("'%s' 채널을 찾지 못했습니다 (DB의 그 채널 영상이 모두 지워졌거나 비공개일 수 있음)" % name)
-            if not dl.stop_flag:
+            if dl.stop_flag:
+                pass
+            elif job["mode"] == "page":
+                dl.process_page(url, job.get("items"), job.get("title"))
+            else:
                 dl.process(url)
         finally:
             dl.archive.db.close()
@@ -493,7 +508,8 @@ def handle(path, body):
     if u.path == "/download":
         b = body or {}
         opts = b.get("opts") if isinstance(b.get("opts"), dict) else None
-        return {"added": svc.add(str(b.get("url") or ""), str(b.get("mode") or "auto"), opts)}
+        items = b.get("items") if isinstance(b.get("items"), list) else None
+        return {"added": svc.add(str(b.get("url") or ""), str(b.get("mode") or "auto"), opts, items, b.get("title"))}
     if u.path == "/settings":
         return set_settings(body) if body else get_settings()
     if u.path == "/stop":
