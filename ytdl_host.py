@@ -136,17 +136,25 @@ class Service:
                 self.seq += 1
                 self.logs.append((self.seq, time.strftime("%H:%M:%S"), line))
 
-    def add(self, url, mode):
+    JOB_OPTS = {"shorts": "쇼츠 포함", "age_only": "성인 인증 영상만"}
+
+    def add(self, url, mode, opts=None):
+        """opts: 이 작업에만 쓰는 옵션 {"shorts": bool, "age_only": bool} (없으면 저장된 설정)"""
         url = (url or "").strip()
         if not url:
             raise ValueError("주소가 비어 있습니다")
         if mode not in ("auto", "channel_of", "db_channel"):
             raise ValueError("알 수 없는 mode: " + mode)
+        opts = {k: v for k, v in (opts or {}).items() if k in self.JOB_OPTS}
+        if not all(isinstance(v, bool) for v in opts.values()):
+            raise ValueError("잘못된 옵션")
         prefix = {"channel_of": "채널 전체: ", "db_channel": "DB 채널: "}.get(mode, "")
-        job = {"url": url, "mode": mode, "label": prefix + url}
+        on = [name for k, name in self.JOB_OPTS.items() if opts.get(k)]
+        job = {"url": url, "mode": mode, "opts": opts,
+               "label": prefix + url + (" (%s)" % ", ".join(on) if on else "")}
         with self.cv:
             for j in self.queue + ([self.current] if self.current else []):
-                if j["url"] == url and j["mode"] == mode:
+                if j["url"] == url and j["mode"] == mode and j.get("opts", {}) == opts:
                     return False
             self.queue.append(job)
             self.cv.notify()
@@ -211,9 +219,10 @@ class Service:
         except ValueError as e:
             self.log("쿠키 설정 오류 (쿠키 없이 진행): %s" % e)
             y.set_cookies("none")
-        dl = y.Downloader(out_root(), self.log, s.get("shorts", False), s.get("streams", False))
+        o = job.get("opts") or {}
+        dl = y.Downloader(out_root(), self.log, o.get("shorts", s.get("shorts", False)), s.get("streams", False))
         dl.keywords = y.Downloader.parse_keywords(s.get("keywords", ""))
-        dl.age_only = s.get("age_only", False)
+        dl.age_only = o.get("age_only", s.get("age_only", False))
         with self.lock:
             self.dl = dl
         try:
@@ -482,7 +491,9 @@ def handle(path, body):
     if u.path == "/check":
         return {"done": downloaded_ids((body or {}).get("ids") or [])}
     if u.path == "/download":
-        return {"added": svc.add(str((body or {}).get("url") or ""), str((body or {}).get("mode") or "auto"))}
+        b = body or {}
+        opts = b.get("opts") if isinstance(b.get("opts"), dict) else None
+        return {"added": svc.add(str(b.get("url") or ""), str(b.get("mode") or "auto"), opts)}
     if u.path == "/settings":
         return set_settings(body) if body else get_settings()
     if u.path == "/stop":

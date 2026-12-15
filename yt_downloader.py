@@ -583,7 +583,9 @@ class Downloader:
                     info = self._flat_info(url + "/" + tab)
                 except yt_dlp.utils.DownloadError as e:
                     # 채널에 해당 탭(쇼츠/라이브)이 없으면 오류가 난다
-                    self.log("  - '%s' 탭 없음/건너뜀 (%s)" % (tab, str(e).splitlines()[0]))
+                    why = re.sub(r"\x1b\[[0-9;]*m", "", str(e).splitlines()[0])  # 터미널 색 코드 제거
+                    why = re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*)?", "", why)
+                    self.log("  - '%s' 탭 없음/건너뜀 (%s)" % (tab, why))
                     continue
                 if not folder:
                     has_owner = info.get("uploader_id") or info.get("channel") or info.get("uploader")

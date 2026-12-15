@@ -255,6 +255,7 @@ $("mreg").onclick = async () => {
 
 // ================================================================ DB 등록 채널
 async function loadChannels() {
+  loadChannelOpts();
   const d = await call("/db/channels", {});
   if (!d) return;
   const t = $("cht");
@@ -262,7 +263,8 @@ async function loadChannels() {
   for (const [name, n] of d.channels) {
     const b = el("button", { className: "b p", textContent: "⬇ 채널 전체 받기" });
     b.onclick = async () => {
-      const r = await call("/download", { url: name, mode: "db_channel" });
+      const opts = { shorts: $("chShorts").checked, age_only: $("chAge").checked };
+      const r = await call("/download", { url: name, mode: "db_channel", opts });
       if (r) msg(r.added ? "" : "이미 대기열에 있습니다.");
     };
     t.append(el("tr", {}, el("td", { textContent: name }), el("td", { className: "mono", textContent: n }), el("td", {}, b)));
@@ -270,6 +272,19 @@ async function loadChannels() {
   if (!d.channels.length) t.append(el("tr", {}, el("td", { textContent: "등록된 채널이 없습니다.", colSpan: 3 })));
 }
 $("chload").onclick = loadChannels;
+
+// 옵션 기본값은 저장된 설정(팝업 옵션과 같은 값). 여기서 바꾼 것은 이 화면에서 받을 때만 쓰인다
+let chOptsLoaded = false;
+async function loadChannelOpts() {
+  if (chOptsLoaded) return;
+  const s = await call("/settings", {});
+  if (!s) return;
+  chOptsLoaded = true;
+  $("chShorts").checked = !!s.shorts;
+  $("chAge").checked = !!s.age_only;
+  $("chAgeHint").hidden = !(s.age_only && s.cookie_mode === "none");
+  $("chAge").onchange = () => ($("chAgeHint").hidden = !($("chAge").checked && s.cookie_mode === "none"));
+}
 
 // ================================================================ 로그 / 연결 상태
 let since = 0;

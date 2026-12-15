@@ -24,6 +24,7 @@
   section.on { display: flex; }
   .bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .bar input[type=text] { padding: 5px 7px; font: inherit; min-width: 0; }
+  .bar label.opt { display: inline-flex; gap: 4px; align-items: center; margin-left: 8px; cursor: pointer; }
   button.b { cursor: pointer; border: 0; border-radius: 6px; padding: 6px 10px; font: inherit; background: rgba(128,128,128,.18); color: inherit; }
   button.b:hover { background: rgba(128,128,128,.3); }
   button.p { background: var(--red); color: #fff; font-weight: 600; }
@@ -100,8 +101,11 @@
     <section id="tab-ch">
       <div class="bar">
         <button class="b" id="chload">새로고침</button>
-        <span class="hint">DB에 등록된 채널입니다. '채널 전체 받기'를 누르면 그 채널의 새 영상만 받습니다. (X 계정은 계정 전체 받기가 안 돼서 빠집니다)</span>
+        <label class="opt"><input type="checkbox" id="chShorts"> 쇼츠 포함</label>
+        <label class="opt"><input type="checkbox" id="chAge"> 성인 인증(나이 제한) 영상만 받기</label>
       </div>
+      <div class="hint">DB에 등록된 채널입니다. '채널 전체 받기'를 누르면 그 채널의 새 영상만 받습니다. 위 옵션은 이 화면에서 받을 때만 적용됩니다. (X 계정은 계정 전체 받기가 안 돼서 빠집니다)</div>
+      <div class="hint" id="chAgeHint" hidden>성인 인증 영상은 쿠키(팝업 → 옵션 → 쿠키, Firefox 권장)가 있어야 받을 수 있습니다. 쿠키가 없으면 확인만 하고 받지 못합니다.</div>
       <div class="tablewrap"><table id="cht"></table></div>
     </section>
   </main>
