@@ -36,10 +36,13 @@ import argparse
 import hashlib
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import threading
+import time
 from datetime import datetime
+from urllib.parse import urlsplit
 
 import app_env
 app_env.setup_path()  # bin\ffmpeg, 파이썬 Scripts\deno
@@ -76,7 +79,7 @@ FILE_ID_RE = re.compile(r"\[([A-Za-z0-9_-]{11}|x_\d+|w_[0-9a-f]{16})\]\.[^.]+$")
 X_ID_RE = re.compile(r"^x_\d+$")
 # 일반 웹페이지 영상: w_ + 영상 파일 주소(또는 사이트별 영상 ID)의 SHA-256 앞 16자리
 W_ID_RE = re.compile(r"^w_[0-9a-f]{16}$")
-DIRECT_MEDIA_RE = re.compile(r"\.(mp4|m4v|webm|mov|mkv|flv|m3u8)$", re.I)
+DIRECT_MEDIA_RE = re.compile(r"\.(mp4|m4v|webm|mov|mkv|flv|m3u8|mpd)$", re.I)
 X_POST_RE = re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/(?:i/web|([^/?#]+))/status(?:es)?/(\d+)",
                        re.I)
 X_HOST_RE = re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com(?:/|$)", re.I)
@@ -97,6 +100,30 @@ def web_video_id(url):
     return "w_" + hashlib.sha256(("url:" + key).encode("utf-8")).hexdigest()[:16]
 
 
+YT_URL_RE = re.compile(r"^https?://(?:[\w-]+\.)?(?:youtube\.com|youtu\.be)/", re.I)
+
+
+def page_headers(referer):
+    """웹페이지 영상 요청 헤더: 플레이어 페이지를 Referer/Origin 으로 (브라우저가 보내는 것과 같게)"""
+    from urllib.parse import urlsplit
+    u = urlsplit(referer)
+    return {"Referer": referer, "Origin": "%s://%s" % (u.scheme, u.netloc)}
+
+
+def retry_media_error(exc):
+    """같은 영상의 대체 형식에만 재시도. 인증·접근 제한, 로컬 파일 오류는 중단."""
+    msg = str(exc).lower()
+    if re.search(r"\b(?:401|403|410|429|drm|forbidden|unauthorized|protected|encrypted|login)\b|sign in|cookie|permission denied|no space|암호화|권한|인증", msg):
+        return False
+    status = getattr(exc, "status", None) or getattr(exc, "code", None)
+    if isinstance(status, int) and 400 <= status <= 599:
+        return status in (404, 408, 500, 502, 503, 504)
+    return isinstance(exc, (TimeoutError, ConnectionResetError, ConnectionAbortedError)) or bool(re.search(
+        r"10054|timed? ?out|connection (?:reset|aborted)|http (?:error )?(?:404|408|500|502|503|504)\b|"
+        r"unsupported url|requested format is not available|no video formats|invalid (?:m3u8|manifest)|"
+        r"unable to (?:extract|parse) (?:m3u8|mpd|manifest)", msg))
+
+
 def site_video_id(extractor, vid):
     """yt-dlp 사이트별 추출기의 영상 ID -> DB 키"""
     return "w_" + hashlib.sha256(("ie:%s:%s" % (extractor.lower(), vid)).encode("utf-8")).hexdigest()[:16]
@@ -108,6 +135,7 @@ def safe_file_part(text, limit=120):
     t = re.sub(r"\s+", " ", t)[:limit].rstrip(". ")
     return t.replace("%", "%%")
 MEDIA_EXTS = {".mp4", ".mkv", ".webm", ".m4a", ".mp3", ".mov", ".flv"}
+PARTIAL_DIR = ".partial"  # 저장 폴더 안: 받다 만 웹페이지 영상 (이어 받기용). 파일 찾기에서는 제외
 
 
 # ---------------------------------------------------------------- 입력 해석
@@ -212,7 +240,33 @@ class Archive:
         # 다운로드한 채널 목록 (채널 선택 다운로드용)
         self.db.execute("""CREATE TABLE IF NOT EXISTS channels(
             url TEXT PRIMARY KEY, folder TEXT, name TEXT, last_at TEXT)""")
+        # 파일 해시 캐시: 경로·크기·수정 시각이 같으면 다시 계산하지 않는다 (경로 다시 찾기 속도)
+        self.db.execute("""CREATE TABLE IF NOT EXISTS file_hashes(
+            path TEXT PRIMARY KEY, size INTEGER, mtime REAL, sha256 TEXT)""")
         self.db.commit()
+
+    def file_sha(self, path):
+        """파일 SHA-256. 크기와 수정 시각이 그대로면 저장해 둔 값을 쓴다"""
+        st = os.stat(path)
+        key = os.path.normcase(os.path.normpath(path))
+        with self.lock:
+            row = self.db.execute("SELECT size, mtime, sha256 FROM file_hashes WHERE path=?", (key,)).fetchone()
+        if row and row[0] == st.st_size and abs(row[1] - st.st_mtime) < 0.001:
+            return row[2]
+        sha = sha256_of(path)
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO file_hashes VALUES(?,?,?,?)", (key, st.st_size, st.st_mtime, sha))
+            self.db.commit()
+        return sha
+
+    def prune_hash_cache(self, root, existing):
+        """root 아래에서 지금 없는 파일의 해시 캐시 지우기"""
+        keep = {os.path.normcase(os.path.normpath(f)) for f in existing}
+        prefix = os.path.normcase(os.path.normpath(root)) + os.sep
+        with self.lock:
+            gone = [r[0] for r in self.db.execute("SELECT path FROM file_hashes") if r[0].startswith(prefix) and r[0] not in keep]
+            self.db.executemany("DELETE FROM file_hashes WHERE path=?", [(g,) for g in gone])
+            self.db.commit()
 
     def add_channel(self, url, folder, name):
         with self.lock:
@@ -329,7 +383,8 @@ class Archive:
         if not missing:
             return 0, []
         files = []
-        for d, _, names in os.walk(root):
+        for d, dirs, names in os.walk(root):
+            dirs[:] = [x for x in dirs if x != PARTIAL_DIR]
             for n in names:
                 if os.path.splitext(n)[1].lower() in MEDIA_EXTS:
                     files.append(os.path.join(d, n))
@@ -344,7 +399,7 @@ class Archive:
 
         def sha(f):
             if f not in hashes:
-                hashes[f] = sha256_of(f)
+                hashes[f] = self.file_sha(f)  # 전에 계산한 파일은 다시 읽지 않음
             return hashes[f]
 
         fixed, used, left = 0, set(), []
@@ -377,6 +432,7 @@ class Archive:
                     log("  경로 수정(해시): %s -> %s" % (vid, os.path.relpath(f, root)))
                     fixed += 1
             not_found += list(need.values())
+        self.prune_hash_cache(root, files)
         return fixed, not_found
 
     def remove_missing(self):
@@ -439,10 +495,44 @@ def set_cookies(mode="none", cookie_file=""):
         _cookie_opts["cookiefile"] = cookie_file
 
 
+def _size(n):
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return ("%.0f%s" if unit in ("B", "KB") else "%.1f%s") % (n, unit)
+        n /= 1024
+
+
+def progress_text(p):
+    """진행 상황 dict -> '2/5 · 영상 · 45.3% · 12.3MB / 27.1MB · 2.1MB/s · 남은 시간 0:07'"""
+    if not p:
+        return "준비 중…"
+    out = [x for x in (p.get("item"), p.get("part")) if x]
+    if p.get("post"):
+        return " · ".join(out + ["다운로드 완료 · 마무리 중…"])
+    if p.get("pct") is not None:
+        out.append("%.1f%%" % p["pct"])
+    if p.get("total"):
+        out.append("%s / %s" % (_size(p.get("done")), _size(p["total"])))
+    elif p.get("done"):
+        out.append(_size(p["done"]))
+    if p.get("frag"):
+        out.append("조각 %s/%s" % tuple(p["frag"]))
+    if p.get("speed"):
+        out.append(_size(p["speed"]) + "/s")
+    if p.get("eta") is not None:
+        m, sec = divmod(int(p["eta"]), 60)
+        out.append("남은 시간 %d:%02d" % (m, sec) if m < 60 else "남은 시간 %d시간 %d분" % divmod(m, 60))
+    return " · ".join(out) or "받는 중…"
+
+
 def explain_error(e):
     """yt-dlp 오류 첫 줄 + 원인별 안내"""
-    msg = str(e).splitlines()[0]
+    msg = re.sub(r"\x1b\[[0-9;]*m", "", (str(e).splitlines() or [""])[0])  # 터미널 색 코드 제거
     low = msg.lower()
+    if "10054" in low or "connection aborted" in low or "connection reset" in low:
+        msg += ("\n      → 사이트 쪽(또는 중간 네트워크)이 연결을 끊었습니다. 브라우저 아닌 프로그램의 접속을 막는 사이트이거나,"
+                "\n        접속이 차단된 사이트일 수 있습니다.")
     if "confirm your age" in low or "age-restricted" in low or "inappropriate for some users" in low:
         msg += ("\n      → 나이 제한 영상입니다. Firefox에서 성인 인증된 구글 계정으로 유튜브에 로그인하고"
                 "\n        '쿠키' 설정을 firefox로 두세요. ('쿠키 확인'으로 로그인 상태를 볼 수 있습니다)")
@@ -477,6 +567,8 @@ class Downloader:
         self.keywords = []  # 제목에 이 중 하나라도 들어간 영상만 (비어 있으면 전체)
         self.age_only = False  # True면 성인 인증(나이 제한) 영상만 받음
         self.stop_flag = False
+        self.on_progress = None  # 진행 상황 콜백: dict(progress_text 참고) 또는 None(새 영상 시작)
+        self._item = None        # "2/5" (지금 받는 영상이 몇 번째인지)
 
     # yt-dlp 옵션
     @staticmethod
@@ -489,6 +581,11 @@ class Downloader:
             "format": "bestvideo*+bestaudio/best",
             "merge_output_format": "mp4",
             "windowsfilenames": True,
+            # 조각(HLS/DASH)을 끝내 못 받으면 건너뛰지 말고 실패로 (빠진 채 '받음'으로 등록되지 않게).
+            # 웹페이지 영상은 받은 부분이 남아 다음에 이어 받는다
+            "skip_unavailable_fragments": False,
+            # 조각 동시 받기(concurrent_fragment_downloads)는 쓰지 않는다: 3배 빠르지만 중지 뒤 파일이 잠기고,
+            # 강제 종료 뒤 이어 받으면 파일이 손상됨 (2026-12-16 시험)
             # 유튜브 서명 해독용 JS 런타임 (설치된 것을 사용)
             "js_runtimes": {"deno": {}, "node": {}},
             "logger": _SilentLogger(),  # 오류는 예외로 받아 직접 로그에 남긴다
@@ -594,11 +691,9 @@ class Downloader:
         self.log("[%s] %s" % (kind, url))
 
         if kind == "video":
-            info = self._flat_info(url)
-            folder = handle_folder(info)
-            entries = [(info["id"], info.get("title") or "")]
+            return self._process_single(url.rsplit("=", 1)[1])
 
-        elif kind == "playlist":
+        if kind == "playlist":
             info = self._flat_info(url)
             folder = info.get("title") or info.get("id")
             entries = self._collect_entries(info)
@@ -665,13 +760,50 @@ class Downloader:
                 self.log("  중지됨")
                 break
             self.log("  (%d/%d) %s" % (i, len(todo), vid))
+            self._set_item(i, len(todo))
             stats[self._download_one(vid, target_dir)] += 1
         self.log("  완료: 새로 받음 %d, 내용 중복으로 삭제 %d, 실패 %d%s"
                  % (stats["ok"], stats["dup"], stats["fail"],
                     ", 성인 인증 영상 아니라서 건너뜀 %d" % stats["skip"] if self.age_only else ""))
         return stats
 
-    def _download_one(self, vid, target_dir):
+    def _process_single(self, vid):
+        """영상 하나: 이미 받았으면 조회 없이 건너뛰고, 아니면 정보를 한 번만 읽어 채널 폴더에 받는다"""
+        stats = {"ok": 0, "dup": 0, "fail": 0, "skip": 0}
+        if self.archive.has_id(vid):
+            self.log("  이미 받은 영상 → 건너뜀")
+            return stats
+        if self.age_only and self.archive.get_age(vid) == 0:
+            self.log("  성인 인증 영상 아님 (이전에 확인됨) → 건너뜀")
+            stats["skip"] += 1
+            return stats
+        try:
+            with yt_dlp.YoutubeDL(self._opts()) as ydl:
+                info = ydl.extract_info("https://www.youtube.com/watch?v=" + vid, download=False)
+        except Exception as e:
+            if "confirm your age" in str(e).lower():
+                self.archive.set_age(vid, 18)
+            self.log("    실패: %s" % explain_error(e))
+            stats["fail"] += 1
+            return stats
+        if self.age_only:
+            age = info.get("age_limit") or 0
+            self.archive.set_age(vid, age)
+            if age < 18:
+                self.log("    건너뜀: 성인 인증 영상 아님")
+                stats["skip"] += 1
+                return stats
+            if not _cookie_opts:
+                self.log("  ※ 쿠키가 설정되지 않아 성인 인증 영상은 받을 수 없습니다")
+        folder = safe_folder_name(handle_folder(info))
+        self.log("  폴더: %s" % folder)
+        self._set_item(1, 1)
+        stats[self._download_one(vid, os.path.join(self.out_root, folder), info)] += 1
+        self.log("  완료: 새로 받음 %d, 내용 중복으로 삭제 %d, 실패 %d" % (stats["ok"], stats["dup"], stats["fail"]))
+        return stats
+
+    def _download_one(self, vid, target_dir, info=None):
+        """info: 이미 읽어 둔 영상 정보 (있으면 다시 조회하지 않고 바로 받음)"""
         extra = {}
         rejected = []
         if self.age_only:
@@ -693,7 +825,10 @@ class Downloader:
         )
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info("https://www.youtube.com/watch?v=" + vid, download=True)
+                if info is not None:
+                    info = ydl.process_ie_result(info, download=True)
+                else:
+                    info = ydl.extract_info("https://www.youtube.com/watch?v=" + vid, download=True)
         except Exception as e:
             if "confirm your age" in str(e).lower():
                 self.archive.set_age(vid, 18)  # 쿠키 없이도 나이 제한 영상이라는 건 알 수 있다
@@ -782,29 +917,86 @@ class Downloader:
         return stats
 
     # ---- 일반 웹페이지 영상
-    def process_page(self, page_url, items=None, title=None):
+    def process_page(self, page_url, items=None, title=None, *, quick=False):
         """페이지 안의 영상들을 받는다. 폴더 = 사이트 주소(jjtv.kr 등)
-        items: 확장 프로그램이 페이지에서 찾은 영상 파일 주소 목록. 없으면 yt-dlp 가 페이지를 분석
+        items: 확장 프로그램이 페이지에서 찾은 영상 목록. 주소(str) 또는 {"url", "referer", "format"}
+               (format "HLS": 주소에 .m3u8 이 없어도 HLS 재생 목록 — 실시간 감지가 응답 형식으로 확인한 것)
+               (영상 파일, HLS/DASH 재생 목록, 유튜브 주소). 없으면 yt-dlp 가 페이지를 분석
         DB 키: w_ + 영상 파일 주소의 해시 (사이트별 추출기면 그 사이트의 영상 ID 해시, 유튜브면 유튜브 ID)"""
         from urllib.parse import urlsplit
         site = (urlsplit(page_url).hostname or "web").lower()
         site = site[4:] if site.startswith("www.") else site
         target_dir = os.path.join(self.out_root, safe_folder_name(site))
-        headers = {"Referer": page_url}
+        headers = page_headers(page_url)
         self.log("[page] %s" % page_url)
-        jobs = []  # (DB 키, 받을 것, 파일 이름 앞부분) 받을 것: 주소(str) 또는 yt-dlp 정보(dict)
+        self.clean_partials()
+        jobs = []  # (DB 키, 받을 것, 요청 헤더) 받을 것: 주소(str) 또는 yt-dlp 정보(dict)
         yt = []
+        self._hls_urls = set()
+        alternatives = {}
         if items:
-            for u in dict.fromkeys(items):
-                jobs.append((web_video_id(u), u, None))
+            for it in items:
+                u, ref = (it, None) if isinstance(it, str) else (it.get("url"), it.get("referer"))
+                if not u:
+                    continue
+                if isinstance(it, dict) and it.get("format") == "HLS":
+                    self._hls_urls.add(u)
+                if quick and len(items) == 1 and isinstance(it, dict):
+                    # Only <source> siblings of the selected video, never other page players.
+                    for alt in it.get("alternates", [])[:2]:
+                        try:
+                            part = urlsplit(alt)
+                            if (part.scheme in ("http", "https") and part.hostname and not part.username and
+                                    not part.password and DIRECT_MEDIA_RE.search(part.path) and
+                                    not re.search(r"(?:^|[./_-])(?:ads?|preview|sample|teaser|trailer|preroll|promo)(?:[./_-]|\d|$)", part.path, re.I)):
+                                alternatives.setdefault(web_video_id(alt), alt)
+                        except ValueError:
+                            continue
+                kind, yurl = parse_input(u) if YT_URL_RE.match(u) else ("page", u)
+                if kind == "video":
+                    yt.append(yurl.rsplit("=", 1)[1])
+                else:
+                    # 플레이어가 다른 사이트의 iframe 이면 그 플레이어 주소를 Referer 로 (CDN 이 확인하는 경우)
+                    jobs.append((web_video_id(u), u, page_headers(ref or page_url)))
+            jobs = list({j[0]: j for j in jobs}.values())
         else:
             with yt_dlp.YoutubeDL(self._opts(http_headers=headers)) as ydl:
-                info = ydl.extract_info(page_url, download=False, process=False)
+                self.log("  [페이지 분석] yt-dlp로 페이지 정보를 확인합니다.")
+                for attempt in range(3):
+                    if self.stop_flag:
+                        self.log("  중지됨")
+                        return
+                    try:
+                        info = ydl.extract_info(page_url, download=False, process=False)
+                        break
+                    except Exception as exc:
+                        message = str(exc).lower()
+                        if not any(x in message for x in ("10054", "connection reset", "connection aborted")):
+                            raise
+                        if attempt == 2:
+                            self.log("  [페이지 분석 실패] 페이지 연결이 반복해서 끊겼습니다. 영상 다운로드 전 단계입니다.")
+                            raise
+                        delay = 2 ** (attempt + 1)
+                        self.log(f"  [페이지 연결 끊김] {delay}초 후 다시 시도합니다. ({attempt+1}/2)")
+                        for _ in range(delay * 10):
+                            if self.stop_flag:
+                                break
+                            time.sleep(0.1)
                 title = title or info.get("title")
-                entries = list(info.get("entries") or [info]) if info.get("_type") == "playlist" else [info]
+                if quick and info.get("_type") in ("playlist", "multi_video"):
+                    from itertools import islice
+                    entries = list(islice((e for e in info.get("entries") or [] if e), 2))
+                    if len(entries) != 1:
+                        raise ValueError("본편을 특정할 수 없습니다. 다른 다운로드 방법에서 영상을 직접 선택하세요.")
+                else:
+                    entries = list(info.get("entries") or [info]) if info.get("_type") == "playlist" else [info]
                 for e in entries:
                     if not e:
                         continue
+                    if quick and (e.get("has_drm") or re.search(
+                            r"(?:^|[./_-])(?:ads?|preview|sample|teaser|trailer|preroll|promo)(?:[./_-]|\d|$)",
+                            urlsplit(str(e.get("url") or "")).path, re.I)):
+                        raise ValueError("본편으로 확인되지 않아 자동 저장을 중단했습니다.")
                     ie = e.get("ie_key") or e.get("extractor_key") or ""
                     fmts = e.get("formats") or []
                     if ie == "Youtube" and VIDEO_ID_RE.match(e.get("id") or ""):
@@ -812,42 +1004,70 @@ class Downloader:
                     elif ie in ("", "Generic", "HTML5MediaEmbed") and len(fmts) == 1 \
                             and str(fmts[0].get("url", "")).startswith("http"):
                         # 페이지에 바로 들어 있는 영상 파일 → 확장 프로그램이 찾은 것과 같은 키
-                        jobs.append((web_video_id(fmts[0]["url"]), fmts[0]["url"], None))
+                        jobs.append((web_video_id(fmts[0]["url"]), fmts[0]["url"], headers))
                     elif ie in ("", "Generic") and str(e.get("url", "")).startswith("http") and not fmts \
                             and DIRECT_MEDIA_RE.search(urlsplit(e["url"]).path):
-                        jobs.append((web_video_id(e["url"]), e["url"], None))
+                        jobs.append((web_video_id(e["url"]), e["url"], headers))
                     elif e.get("_type") in ("url", "url_transparent") and e.get("url"):
-                        jobs.append((None, e["url"], None))  # 다른 사이트 추출기로 넘김 → ID 는 받은 뒤에
+                        jobs.append((None, e["url"], headers))  # 다른 사이트 추출기로 넘김 → ID 는 받은 뒤에
                     elif e.get("id"):
-                        jobs.append((site_video_id(e.get("extractor_key") or ie or "generic", e["id"]), e, None))
+                        jobs.append((site_video_id(e.get("extractor_key") or ie or "generic", e["id"]), e, headers))
         if title:  # "제목 | 사이트이름" 의 사이트이름은 뺀다 (파일 이름용, 중복 판단에는 안 씀)
             title = re.sub(r"\s+[|｜]\s+[^|｜]{1,60}$", "", title.strip()) or title
         name = safe_file_part(title or site)
         many = len(jobs) > 1
-        jobs = [(k, what, name + (" (%d)" % i if many else "")) for i, (k, what, _) in enumerate(jobs, 1)]
+        jobs = [(k, what, hdr, name + (" (%d)" % i if many else "")) for i, (k, what, hdr) in enumerate(jobs, 1)]
         todo = [j for j in jobs if not (j[0] and self.archive.has_id(j[0]))]
         self.log("  폴더: %s | 영상 %d개, 이미 받은 영상 %d개 건너뜀, 받을 영상 %d개"
                  % (site, len(jobs), len(jobs) - len(todo), len(todo)))
         if self.age_only or self.keywords:
             self.log("  ※ 일반 웹페이지 영상에는 '성인 인증 영상만'·제목 키워드 옵션을 적용하지 않습니다")
         stats = {"ok": 0, "dup": 0, "fail": 0, "skip": 0}
-        for i, (key, what, fname) in enumerate(todo, 1):
+        for i, (key, what, hdr, fname) in enumerate(todo, 1):
             if self.stop_flag:
                 self.log("  중지됨")
                 break
             self.log("  (%d/%d) %s" % (i, len(todo), key or (what if isinstance(what, str) else what.get("id"))))
-            stats[self._download_web(key, what, fname, target_dir, headers, site)] += 1
-        if yt:
-            self.log("  페이지 안의 유튜브 영상 %d개" % len(yt))
-            for vid in [v for v in dict.fromkeys(yt) if not self.archive.has_id(v)]:
-                if self.stop_flag:
-                    break
-                self.log("  (유튜브) %s" % vid)
-                stats[self._download_one(vid, os.path.join(self.out_root, "유튜브"))] += 1
+            self._set_item(i, len(todo))
+            result = self._download_web(key, what, fname, target_dir, hdr, site, quick=quick)
+            if result == "retry":
+                alternatives.pop(key, None)
+                for alt_key, alt in alternatives.items():
+                    if self.stop_flag:
+                        break
+                    if self.archive.has_id(alt_key):
+                        result = "skip"
+                        self.log("    같은 플레이어의 다른 형식이 이미 저장되어 있습니다.")
+                        break
+                    self.log("    같은 플레이어에서 제공하는 다른 형식으로 다시 시도합니다.")
+                    result = self._download_web(alt_key, alt, fname, target_dir, hdr, site, quick=True)
+                    if result != "retry":
+                        break
+            stats["fail" if result == "retry" else result] += 1
         self.log("  완료: 새로 받음 %d, 내용 중복으로 삭제 %d, 실패 %d" % (stats["ok"], stats["dup"], stats["fail"]))
+        for vid in dict.fromkeys(yt):  # 페이지 안의 유튜브 영상: 평소처럼 채널 폴더에 (이미 받은 건 건너뜀)
+            if self.stop_flag:
+                break
+            try:
+                for k, v in self.process("https://www.youtube.com/watch?v=" + vid).items():
+                    stats[k] += v
+            except Exception as e:
+                self.log("  유튜브 %s 실패: %s" % (vid, explain_error(e)))
+                stats["fail"] += 1
         return stats
 
-    def _download_web(self, key, what, fname, target_dir, headers, site):
+    def _download_web(self, key, what, fname, target_dir, headers, site, *, quick=False):
+        # HLS(m3u8) 는 직접 받기 (조각을 따로 저장, 4개 동시, 확실한 이어 받기). 못 하는 형식이면 아래 yt-dlp 로
+        # (이전 버전이 yt-dlp 방식으로 받다 만 파일이 있으면 그걸 이어 받는다)
+        old = [n for n in self.partial_files(key) if n != key and not n.startswith(key + ".hls.")] if key else []
+        is_hls = isinstance(what, str) and (re.search(r"\.m3u8$", urlsplit(what).path, re.I)
+                                            or what in getattr(self, "_hls_urls", ()))
+        if key and not old and is_hls:
+            r = self._download_hls(key, what, fname, target_dir, headers, site, quick=quick)
+            if r is not None:
+                return r
+            if self.stop_flag:
+                return "fail"
         try:
             if key is None:  # 다른 사이트 추출기로 넘어가는 주소: 정보를 먼저 받아 그 사이트의 영상 ID 로 키를 정한다
                 with yt_dlp.YoutubeDL(self._opts(http_headers=headers)) as ydl:
@@ -856,26 +1076,135 @@ class Downloader:
                 if self.archive.has_id(key):
                     self.log("    이미 받은 영상 → 건너뜀")
                     return "skip"
-            tmpl = os.path.join(target_dir, fname + " [%s].%%(ext)s" % key)
-            opts = self._opts(outtmpl=tmpl, http_headers=headers, progress_hooks=[self._progress])
+            # 받는 동안은 저장 폴더\.partial\<영상키>.* 에 받는다. 이름이 영상키로만 정해지므로
+            # 중지·오류·종료 뒤 같은 영상을 다시 받으면 (주소 토큰·페이지 제목이 바뀌어도) 받은 데까지 이어 받는다
+            part_dir = os.path.join(self.out_root, PARTIAL_DIR)
+            if self.partial_files(key):
+                self.log("    이전에 받다 만 파일이 있어 이어서 받습니다")
+            opts = self._opts(outtmpl=os.path.join(part_dir, key + ".%(ext)s"), http_headers=headers,
+                              progress_hooks=[self._progress], continuedl=True,
+                              external_downloader={"m3u8": "native"})  # HLS 는 조각 단위로 이어 받는 내장 방식으로
+            if quick:
+                opts.update(noplaylist=True, skip_unavailable_fragments=False)
             with yt_dlp.YoutubeDL(opts) as ydl:
                 if isinstance(what, dict):
                     info = ydl.process_ie_result(what, download=True)
                 else:
                     info = ydl.extract_info(what, download=True)
+        except yt_dlp.utils.DownloadCancelled:
+            self.log("    중지됨 → 받은 부분은 남겨 두었습니다. 같은 영상을 다시 받으면 이어서 받습니다")
+            return "fail"
         except Exception as e:
             self.log("    실패: %s" % explain_error(e))
+            if re.search(r"HTTP Error (403|410)", str(e)):
+                self.log("      → 사이트가 거부했습니다. 재생 목록 주소가 만료됐거나 플레이어 밖에서 받는 것을 막는 경우입니다. "
+                         "영상을 다시 재생한 뒤 팝업을 다시 열어 바로 받아 보세요.")
+            if key and self.partial_files(key):
+                self.log("      (받은 부분은 남겨 두었습니다. 같은 영상을 다시 받으면 이어서 받습니다)")
+            if quick and not self.stop_flag and retry_media_error(e):
+                return "retry"
             return "fail"
         reqs = info.get("requested_downloads") or []
         path = reqs[0].get("filepath") if reqs else info.get("filepath")
         if not path or not os.path.exists(path):
             self.log("    실패: 다운로드된 파일을 찾을 수 없음")
             return "fail"
-        return self._register(key, path, fname.replace("%%", "%"), site)
+        # 다 받았으면 원래 이름으로 옮긴다
+        final = os.path.join(target_dir, "%s [%s]%s" % (fname.replace("%%", "%"), key, os.path.splitext(path)[1]))
+        os.makedirs(target_dir, exist_ok=True)
+        os.replace(path, final)
+        return self._register(key, final, fname.replace("%%", "%"), site)
+
+    def partial_files(self, key):
+        """그 영상의 받다 만 파일 (yt-dlp 의 .part/.ytdl, 또는 HLS 직접 받기의 조각 폴더)"""
+        d = os.path.join(self.out_root, PARTIAL_DIR)
+        try:
+            return [n for n in os.listdir(d) if n.startswith(key + ".") or n == key]
+        except OSError:
+            return []
+
+    def _download_hls(self, key, url, fname, target_dir, headers, site, *, quick=False):
+        """HLS 직접 받기. 결과("ok"/"dup"/"fail") 또는 None(지원하지 않는 형식 → yt-dlp 로)"""
+        import hls_dl
+        part_dir = os.path.join(self.out_root, PARTIAL_DIR)
+        work, tmp_out = os.path.join(part_dir, key), os.path.join(part_dir, key + ".hls.mp4")
+
+        def prog(p):
+            if self.on_progress:
+                n, t = p["done_segs"], p["total_segs"]
+                self.on_progress({"pct": round(n * 100.0 / t, 1) if t else None, "done": p["bytes"],
+                                  "total": p["est_total"], "speed": p["speed"], "eta": p["eta"], "frag": [n, t],
+                                  "item": self._item, "part": "", "post": n >= t})
+        try:
+            with yt_dlp.YoutubeDL(self._opts(http_headers=headers)) as ydl:
+                hls_dl.download(ydl, url, headers, work, tmp_out, progress=prog, stop=lambda: self.stop_flag,
+                                log=self.log)
+        except hls_dl.Unsupported as e:
+            if quick and ("암호화" in str(e) or "AES" in str(e)):
+                self.log("    지원하지 않는 보호 스트림입니다.")
+                return "fail"
+            self.log("    (%s → yt-dlp 방식으로 받습니다)" % e)
+            return None
+        except hls_dl.Cancelled:
+            self.log("    중지됨 → 받은 조각은 남겨 두었습니다. 같은 영상을 다시 받으면 남은 조각만 받습니다")
+            return "fail"
+        except Exception as e:
+            self.log("    실패: %s" % explain_error(e))
+            if re.search(r"HTTP Error (403|410)", str(e)):
+                self.log("      → 사이트가 거부했습니다. 재생 목록 주소가 만료됐거나 플레이어 밖에서 받는 것을 막는 경우입니다. "
+                         "영상을 다시 재생한 뒤 팝업을 다시 열어 바로 받아 보세요.")
+            if os.path.isdir(work):
+                self.log("      (받은 조각은 남겨 두었습니다. 같은 영상을 다시 받으면 남은 조각만 받습니다)")
+            if quick and not self.stop_flag and retry_media_error(e):
+                self.log("    직접 받기에 실패해 같은 재생 목록을 yt-dlp로 다시 시도합니다.")
+                return None
+            return "fail"
+        final = os.path.join(target_dir, "%s [%s].mp4" % (fname.replace("%%", "%"), key))
+        os.makedirs(target_dir, exist_ok=True)
+        os.replace(tmp_out, final)
+        return self._register(key, final, fname.replace("%%", "%"), site)
+
+    def clean_partials(self, days=30):
+        """오래된 받다 만 파일 정리 (다시 받지 않은 채 days 일 지난 것)"""
+        d = os.path.join(self.out_root, PARTIAL_DIR)
+        try:
+            names = os.listdir(d)
+        except OSError:
+            return
+        old = time.time() - days * 86400
+        for n in names:
+            p = os.path.join(d, n)
+            try:
+                if os.path.getmtime(p) < old:
+                    shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
+            except OSError:
+                pass
+
+    def _set_item(self, i, n):
+        self._item = "%d/%d" % (i, n) if n > 1 else None
+        if self.on_progress:
+            self.on_progress(None)
 
     def _progress(self, d):
         if self.stop_flag:
             raise yt_dlp.utils.DownloadCancelled("사용자 중지")
+        if not self.on_progress:
+            return
+        info = d.get("info_dict") or {}
+        v, a = info.get("vcodec"), info.get("acodec")
+        part = "영상" if v not in (None, "none") and a == "none" else "음성" if a not in (None, "none") and v == "none" else ""
+        if d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            done = d.get("downloaded_bytes") or 0
+            fi, fc = d.get("fragment_index"), d.get("fragment_count")
+            pct = done * 100.0 / total if total else (fi * 100.0 / fc if fi and fc else None)
+            self.on_progress({"pct": None if pct is None else round(min(pct, 100.0), 1), "done": done, "total": total,
+                              "speed": d.get("speed"), "eta": d.get("eta"), "frag": [fi, fc] if fc else None,
+                              "item": self._item, "part": part, "post": False})
+        elif d.get("status") == "finished":
+            # 영상/음성을 따로 받는 경우 하나 끝날 때마다 옴. 마지막엔 합치기(ffmpeg)가 이어진다
+            self.on_progress({"pct": 100.0, "done": d.get("total_bytes") or d.get("downloaded_bytes"), "total": None,
+                              "speed": None, "eta": None, "frag": None, "item": self._item, "part": part, "post": True})
 
 
 # ---------------------------------------------------------------- 기존 파일 매칭
@@ -1118,7 +1447,8 @@ class ExistingMatcher:
     @staticmethod
     def _media_files(folder):
         files = []
-        for root, _, names in os.walk(folder):
+        for root, dirs, names in os.walk(folder):
+            dirs[:] = [x for x in dirs if x != PARTIAL_DIR]
             for n in sorted(names):
                 if os.path.splitext(n)[1].lower() in MEDIA_EXTS:
                     files.append(os.path.join(root, n))
@@ -1927,6 +2257,31 @@ def run_gui():
 
     btns = tk.Frame(root)
     btns.pack(fill="x", padx=8, pady=6)
+    prog = tk.Frame(root)
+    prog.pack(fill="x", padx=8, pady=(0, 4))
+    prog_bar = ttk.Progressbar(prog, maximum=100, length=220)
+    prog_bar.pack(side="left")
+    prog_var = tk.StringVar(value="")
+    tk.Label(prog, textvariable=prog_var, anchor="w").pack(side="left", fill="x", expand=True, padx=6)
+
+    def show_progress(p):
+        def _set():
+            if p and p.get("pct") is not None:
+                prog_bar.stop()
+                prog_bar.configure(mode="determinate", value=p["pct"])
+            else:
+                prog_bar.configure(mode="indeterminate")
+                prog_bar.start(15)
+            prog_var.set(progress_text(p))
+        root.after(0, _set)
+
+    def clear_progress():
+        def _clear():
+            prog_bar.stop()
+            prog_bar.configure(mode="determinate", value=0)
+            prog_var.set("")
+        root.after(0, _clear)
+
     log_box = scrolledtext.ScrolledText(root, state="disabled")
     log_box.pack(fill="both", expand=True, padx=8, pady=(0, 8))
 
@@ -1944,6 +2299,7 @@ def run_gui():
         dl = Downloader(out_var.get(), log, shorts_var.get(), streams_var.get())
         dl.keywords = Downloader.parse_keywords(keyword_var.get())
         dl.age_only = age_var.get()
+        dl.on_progress = show_progress
         state["dl"] = dl
         try:
             dl.relink_paths()
@@ -1967,6 +2323,7 @@ def run_gui():
                     log("오류 (%s): %s" % (line, explain_error(e)))
             log("=== 끝 ===")
         finally:
+            clear_progress()
             root.after(0, lambda: start_btn.configure(state="normal"))
 
     def start():

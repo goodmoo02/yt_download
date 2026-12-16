@@ -92,6 +92,8 @@ chrome.runtime.onMessage.addListener((msg, sender, send) => {
   }
 });
 
+importScripts("ts-playback.js","quick-download.js","live-media.js");
+
 // ---- 오른쪽 클릭 메뉴
 const YT_LINKS = ["*://*.youtube.com/watch*", "*://*.youtube.com/shorts/*", "*://*.youtube.com/live/*", "*://youtu.be/*"];
 const X_LINKS = ["*://x.com/*/status/*", "*://twitter.com/*/status/*"];
@@ -99,6 +101,8 @@ const PAGES = ["*://*.youtube.com/*", "*://x.com/*", "*://twitter.com/*"];
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({id:"pick_player",title:"YT 다운로더: 이 플레이어 확인",
+      contexts:["video","frame"],documentUrlPatterns:["http://*/*","https://*/*"]});
     chrome.contextMenus.create({ id: "link_video", title: "YT 다운로더: 이 영상 받기", contexts: ["link"],
       targetUrlPatterns: YT_LINKS.concat(X_LINKS) });
     chrome.contextMenus.create({ id: "link_channel", title: "YT 다운로더: 이 영상의 채널 전체 받기", contexts: ["link"],
@@ -118,6 +122,18 @@ function notify(tabId, text, ok) {
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId==="pick_player") {
+    try {
+      const frame=new URL(info.frameUrl || info.pageUrl);
+      if (!/^https?:$/.test(frame.protocol) || frame.hostname.includes("*")) return;
+      // Only the explicitly clicked origin is retained, never the player's path or query.
+      await chrome.storage.session.set({["picked:"+tab.id]:{
+        frameId:info.frameId??0,origin:frame.protocol+"//"+frame.hostname,at:Date.now()
+      }});
+      if (chrome.action.openPopup) await chrome.action.openPopup({windowId:tab.windowId});
+    } catch { notify(tab.id,"확장 프로그램 팝업을 열어 플레이어를 확인하세요.",false); }
+    return;
+  }
   const url = info.menuItemId.startsWith("link") ? info.linkUrl : info.pageUrl;
   const mode = info.menuItemId.endsWith("channel") ? "channel_of" : "auto";
   try {

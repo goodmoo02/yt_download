@@ -22,11 +22,45 @@
   #log { height: 150px; overflow-y: auto; font: 11px/1.35 Consolas, monospace; white-space: pre-wrap;
          background: rgba(128,128,128,.1); border-radius: 6px; padding: 6px; margin-top: 6px; }
   #state { font-size: 12px; }
+  #prog { margin-top: 6px; }
+  #prog .bar { height: 8px; border-radius: 4px; background: rgba(128,128,128,.2); overflow: hidden; }
+  #prog .bar i { display: block; height: 100%; width: 0; background: var(--red); transition: width .4s; }
+  #prog .bar.busy i { width: 30% !important; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+  #progText { font-size: 11px; opacity: .85; margin-top: 3px; }
   #msg { font-size: 12px; color: var(--red); min-height: 0; }
   .hidden { display: none !important; }
   #ckMsg { font-size: 12px; margin-top: 4px; }
   #ckMsg.ok { color: #16a34a; } #ckMsg.bad { color: var(--red); }
   .hint { font-size: 11px; opacity: .7; margin-top: 4px; }
+  #live header { display:flex; align-items:center; justify-content:space-between }
+  #liveToggle[aria-pressed=true] { color:#15965b; font-weight:bold }
+  #liveList, #liveOrigins { max-height:122px; overflow:auto; overflow-wrap:anywhere }
+  #liveList label { padding:4px; border-bottom:1px solid var(--line) }
+  #liveList strong { min-width:48px; font-size:12px }
+  #liveList span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+  #live button:disabled { opacity:.55; cursor:default }
+  #live summary { margin-top:6px; font-size:12px }
+  #quickDownload { display:flex; justify-content:center; align-items:center; gap:8px; min-height:44px; font-size:15px; border-radius:8px }
+  #quickDownload svg { width:18px; height:18px; flex:none }
+  #quickDownload:disabled { opacity:.7; cursor:default }
+  #quickNote { font-size:12px; line-height:1.55; margin:7px 1px 0; overflow-wrap:anywhere }
+  #quickNote[data-phase="error"], #quickNote[data-phase="choose"] { color:var(--red) }
+  #quickNote[data-phase="done"] { color:#16a34a }
+  #quickNote:empty {display:none}
+  #pageInfo { overflow-wrap:anywhere; word-break:normal }
+  #pageInfo strong {display:block; font-size:14px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
+  #pageInfo small {font-size:11px; opacity:.8}
+  #otherWays[open]>summary, #options[open]>summary { margin-bottom:8px }
+  #otherWays .box { margin:8px 0 0 }
+  #otherWays .main { background:rgba(128,128,128,.15); color:inherit }
+  #otherWays .main:enabled:hover { background:rgba(128,128,128,.27) }
+  #activity { display:flex; align-items:center; gap:6px }
+  #state { flex:1; min-width:0; overflow-wrap:anywhere }
+  #activity button { flex:none }
+  #logPanel { margin-top:8px; font-size:12px }
+  #logPanel summary { font-weight:500; opacity:.8 }
+  #stop:disabled {display:none}
 </style>
 </head>
 <body>
@@ -35,26 +69,54 @@
 
   <div class="box" id="pageBox">
     <div class="page" id="pageInfo"></div>
-    <div id="pageButtons"></div>
-    <div class="row">
+    <div id="primary"></div>
+    <div id="quickNote" role="status" aria-live="polite"></div>
+    <div class="row" id="manualRow">
       <input type="text" id="manual" placeholder="주소 / @채널 / 재생목록 / X 게시물 / 웹페이지 직접 입력">
       <button class="sub" id="manualGo">받기</button>
     </div>
   </div>
 
   <div class="box">
-    <div id="state">-</div>
-    <div class="row">
-      <button class="sub" id="stop">중지</button>
+    <div id="activity">
+      <div id="state">연결 확인 중…</div>
+      <button class="sub" id="stop" disabled>중지</button>
       <button class="sub" id="folder">폴더 열기</button>
-      <button class="sub" id="update" title="프로그램과 yt-dlp를 최신으로">업데이트 확인</button>
     </div>
-    <div class="row"><button class="sub" id="manage" style="flex:1">DB 보기/수정 · 기존 파일 매칭 · DB 등록 채널</button></div>
-    <div id="log"></div>
+    <div id="prog" class="hidden">
+      <div class="bar"><i></i></div>
+      <div id="progText"></div>
+    </div>
+    <details id="logPanel"><summary>작업 기록</summary><div id="log"></div></details>
   </div>
+  <details id="otherWays" class="box">
+    <summary>다른 다운로드 방법</summary>
+    <div id="pageButtons"></div>
+  <section class="box hidden" id="live">
+    <header><strong id="liveCount">실시간 영상 감지</strong><button class="sub" id="liveToggle">이 탭에서 켜기</button></header>
+    <div class="hint" id="liveNote">감지를 켠 뒤 재생하세요. 허용한 출처의 새 요청만 확인합니다.</div>
+    <div id="liveActive" class="hidden">
+      <div id="liveList"></div>
+      <div class="row">
+        <button class="main" id="liveSave" disabled>선택 다운로드</button>
+        <button class="sub" id="liveClear" style="flex:none">목록 비우기</button>
+      </div>
+      <details id="liveExtra"><summary>다른 영상 서버 권한</summary>
+        <div class="hint">페이지의 미디어·프레임·데이터 요청 출처입니다. 필요한 서버만 허용하고 다시 재생하세요. 사이트 권한은 감지를 꺼도 유지됩니다.</div>
+        <div id="liveOrigins"></div>
+        <button class="sub" id="liveGrant">선택 출처 허용</button>
+      </details>
+    </div>
+    <div id="liveStatus" role="status" class="hint"></div>
+  </section>
+  </details>
 
   <details class="box" id="options">
-    <summary>옵션 (GUI와 같은 설정)</summary>
+    <summary>설정 및 관리</summary>
+    <div class="row">
+      <button class="sub" id="update" title="프로그램과 yt-dlp를 최신으로">업데이트 확인</button>
+      <button class="sub" id="manage" style="flex:1">다운로드 기록 및 채널 관리</button>
+    </div>
     <div class="row"><span>저장 폴더</span><input type="text" id="out_root"></div>
     <label><input type="checkbox" id="shorts"> 채널: 쇼츠 포함</label>
     <label><input type="checkbox" id="streams"> 채널: 라이브 다시보기 포함</label>
@@ -69,6 +131,9 @@
     <div class="hint">19세 영상은 Firefox에서 성인 인증된 구글 계정으로 유튜브에 로그인해 두고 쿠키를 firefox로 두면 받을 수 있습니다.</div>
   </details>
 
+  <script src="ts-playback.js"></script>
+  <script src="live-popup.js"></script>
+  <script src="quick-popup.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -26,6 +26,7 @@ app_env.setup_path()  # bin\ffmpeg, 파이썬 Scripts\deno (브라우저가 실�
 import app_update  # noqa: E402
 import cookie_tools  # noqa: E402  (yt_dlp를 불러오지 않음)
 import ytdlp_update  # noqa: E402  (yt_dlp를 불러오지 않음)
+import ts_save  # noqa: E402
 
 IDLE_EXIT = int(os.environ.get("YTDL_IDLE") or 90)  # 초
 
@@ -126,6 +127,7 @@ class Service:
         self.dl = None
         self.restart_pending = False
         self.last_activity = time.time()
+        self.progress = None  # 지금 받는 영상의 진행 상황 (yt_downloader.progress_text 참고)
 
     def touch(self):
         self.last_activity = time.time()
@@ -140,7 +142,7 @@ class Service:
 
     MAX_PAGE_ITEMS = 300
 
-    def add(self, url, mode, opts=None, items=None, title=None):
+    def add(self, url, mode, opts=None, items=None, title=None, quick=False):
         """opts: 이 작업에만 쓰는 옵션 {"shorts": bool, "age_only": bool} (없으면 저장된 설정)
         mode "page": 웹페이지 영상 모두 받기. items = 확장 프로그램이 페이지에서 찾은 영상 파일 주소 목록"""
         url = (url or "").strip()
@@ -149,10 +151,24 @@ class Service:
         if mode not in ("auto", "channel_of", "db_channel", "page"):
             raise ValueError("알 수 없는 mode: " + mode)
         if mode == "page":
+            if quick and len(items or []) > 1:
+                raise ValueError("자동 저장은 영상 한 개만 선택할 수 있습니다.")
             if not url.startswith(("http://", "https://")):
                 raise ValueError("페이지 주소가 아닙니다")
-            items = [i for i in (items or []) if isinstance(i, str) and i.startswith(("http://", "https://"))]
-            items = list(dict.fromkeys(items))[:self.MAX_PAGE_ITEMS]
+            web = ("http://", "https://")
+            clean = {}
+            for i in items or []:
+                u, ref, fmt = (i, None, None) if isinstance(i, str) else \
+                    ((i.get("url"), i.get("referer"), i.get("format")) if isinstance(i, dict) else (None, None, None))
+                if isinstance(u, str) and u.startswith(web) and len(u) < 4000:
+                    clean.setdefault(u, {"url": u, "referer": ref if isinstance(ref, str) and ref.startswith(web) else None,
+                                         "format": fmt if fmt in ("HLS", "DASH") else None})
+                    if quick and isinstance(i, dict) and isinstance(i.get("alternates"), list):
+                        clean[u]["alternates"] = [a for a in i["alternates"][:2]
+                                                  if isinstance(a, str) and a.startswith(web) and len(a) < 4000]
+            if quick and items and not clean:
+                raise ValueError("선택한 영상 주소가 올바르지 않습니다.")
+            items = list(clean.values())[:self.MAX_PAGE_ITEMS]
             title = title[:200] if isinstance(title, str) else None
         opts = {k: v for k, v in (opts or {}).items() if k in self.JOB_OPTS}
         if not all(isinstance(v, bool) for v in opts.values()):
@@ -161,7 +177,7 @@ class Service:
         on = [name for k, name in self.JOB_OPTS.items() if opts.get(k)]
         if mode == "page":
             prefix = "페이지 영상%s: " % (" %d개" % len(items) if items else "")
-        job = {"url": url, "mode": mode, "opts": opts, "items": items, "title": title,
+        job = {"url": url, "mode": mode, "opts": opts, "items": items, "title": title, "quick": quick,
                "label": prefix + url + (" (%s)" % ", ".join(on) if on else "")}
         with self.cv:
             for j in self.queue + ([self.current] if self.current else []):
@@ -182,7 +198,7 @@ class Service:
 
     def busy(self):
         with self.lock:
-            return self.current is not None or bool(self.queue) or match_state["running"]
+            return self.current is not None or bool(self.queue) or match_state["running"] or ts_save.running()
 
     def status(self, since):
         with self.lock:
@@ -196,6 +212,8 @@ class Service:
                 "out_root": out_root(),
                 "restart_pending": self.restart_pending,
                 "app_version": app_env.version(),
+                "progress": self.progress if self.current else None,
+                "progress_text": (y.progress_text(self.progress) if y and self.current and self.progress else None),
             }
 
     def run(self):
@@ -214,7 +232,7 @@ class Service:
             finally:
                 fresh = False
                 with self.lock:
-                    self.current, self.dl = None, None
+                    self.current, self.dl, self.progress = None, None, None
                     empty = not self.queue
                 self.touch()
                 if empty:
@@ -234,6 +252,8 @@ class Service:
         dl = y.Downloader(out_root(), self.log, o.get("shorts", s.get("shorts", False)), s.get("streams", False))
         dl.keywords = y.Downloader.parse_keywords(s.get("keywords", ""))
         dl.age_only = o.get("age_only", s.get("age_only", False))
+        self.progress = None
+        dl.on_progress = lambda p: setattr(self, "progress", p)
         with self.lock:
             self.dl = dl
         try:
@@ -251,7 +271,7 @@ class Service:
             if dl.stop_flag:
                 pass
             elif job["mode"] == "page":
-                dl.process_page(url, job.get("items"), job.get("title"))
+                dl.process_page(url, job.get("items"), job.get("title"), quick=job.get("quick", False))
             else:
                 dl.process(url)
         finally:
@@ -502,17 +522,26 @@ def handle(path, body):
     if u.path != "/check":
         svc.touch()  # '받음' 확인만으로는 종료 시간을 늦추지 않음
     if u.path == "/status":
-        return svc.status(int((parse_qs(u.query).get("since") or ["0"])[0] or 0))
+        state=svc.status(int((parse_qs(u.query).get("since") or ["0"])[0] or 0))
+        ts=ts_save.status()
+        if ts and not state["busy"]:
+            state.update(busy=True,current="TS 영상 저장",progress=ts,
+                         progress_text="%.1f%% · %d개 조각 · %.1f MiB"%(ts["pct"],ts["count"],ts["done"]/1048576))
+        return state
+    if u.path == "/ts-save":
+        return ts_save.handle(body or {},out_root(),svc.log)
     if u.path == "/check":
         return {"done": downloaded_ids((body or {}).get("ids") or [])}
     if u.path == "/download":
         b = body or {}
         opts = b.get("opts") if isinstance(b.get("opts"), dict) else None
         items = b.get("items") if isinstance(b.get("items"), list) else None
-        return {"added": svc.add(str(b.get("url") or ""), str(b.get("mode") or "auto"), opts, items, b.get("title"))}
+        return {"added": svc.add(str(b.get("url") or ""), str(b.get("mode") or "auto"), opts, items, b.get("title"),
+                                 quick=b.get("quick") is True)}
     if u.path == "/settings":
         return set_settings(body) if body else get_settings()
     if u.path == "/stop":
+        ts_save.stop()
         svc.stop()
         return {"ok": True}
     if u.path == "/open-folder":
